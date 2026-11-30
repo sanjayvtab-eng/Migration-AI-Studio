@@ -1501,13 +1501,22 @@ function AppInner({
   const finishTimeoutRef = useRef<any>(null);
 
   const [deployElapsedSec, setDeployElapsedSec] = useState(0);
+  const deployLogBoxRef = useRef<HTMLDivElement | null>(null);
   const [deployLiveFeed, setDeployLiveFeed] = useState<{
     run_id?: string;
     status?: string;
     passed: number;
     total: number;
+    progressPct: number;
+    stageStep: number;
+    bronzePassed: number;
+    bronzeTotal: number;
+    silverPassed: number;
+    silverTotal: number;
+    goldPassed: number;
+    goldTotal: number;
+    reconciling: boolean;
     currentAction: string;
-    currentLayer: string;
     logs: any[];
   } | null>(null);
 
@@ -1516,17 +1525,39 @@ function AppInner({
     (operationOverlay?.title || "").toLowerCase().includes("deploy");
 
   useEffect(() => {
+    if (deployLogBoxRef.current) {
+      deployLogBoxRef.current.scrollTo({
+        top: deployLogBoxRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    }
+  }, [deployLiveFeed?.logs?.length]);
+
+  useEffect(() => {
     if (!isDeployOverlayLoading || !pid) {
       setDeployLiveFeed(null);
       setDeployElapsedSec(0);
       return;
     }
+    const bronzeTotal = medArts.filter((a: any) => String(a.layer || "").toUpperCase() === "BRONZE").length;
+    const silverTotal = medArts.filter((a: any) => String(a.layer || "").toUpperCase() === "SILVER").length;
+    const goldTotal = medArts.filter((a: any) => String(a.layer || "").toUpperCase() === "GOLD").length;
+    const initialTotal = medArts.length || 0;
+
     setDeployElapsedSec(0);
     setDeployLiveFeed({
       passed: 0,
-      total: medArts.length || 0,
+      total: initialTotal,
+      progressPct: 6,
+      stageStep: 1,
+      bronzePassed: 0,
+      bronzeTotal,
+      silverPassed: 0,
+      silverTotal,
+      goldPassed: 0,
+      goldTotal,
+      reconciling: false,
       currentAction: "Initializing Databricks Unity Catalog & execution plan...",
-      currentLayer: "CATALOG",
       logs: [],
     });
 
@@ -1549,8 +1580,72 @@ function AppInner({
             if (typeof logRes.passed === "number") passedCount = logRes.passed;
           }
         }
-        const totalCount = medArts.length || statusRes.total_objects || Math.max(passedCount, 1);
-        const lastLog = logs[logs.length - 1];
+
+        const passedBronzeIds = new Set<string>();
+        const passedSilverIds = new Set<string>();
+        const passedGoldIds = new Set<string>();
+        let runComplete = false;
+        const displayLogs: any[] = [];
+
+        for (const lg of logs) {
+          const d = lg.details || {};
+          const lyr = String(d.layer || "").toUpperCase();
+          if (d.medallion_run_complete) runComplete = true;
+          if (lg.status === "PASSED" && d.medallion_node_id) {
+            if (lyr === "BRONZE") passedBronzeIds.add(d.medallion_node_id);
+            else if (lyr === "SILVER") passedSilverIds.add(d.medallion_node_id);
+            else if (lyr === "GOLD") passedGoldIds.add(d.medallion_node_id);
+          }
+          // Keep meaningful execution & progress logs; collapse identical consecutive heartbeats
+          const msgText = d.progress || lg.target_fqn || lg.message || "";
+          if (msgText) {
+            const prev = displayLogs[displayLogs.length - 1];
+            const prevText = prev ? (prev.details?.progress || prev.target_fqn || prev.message || "") : "";
+            if (!(d.medallion_heartbeat && prev?.details?.medallion_heartbeat && msgText === prevText)) {
+              displayLogs.push(lg);
+            }
+          }
+        }
+
+        if (runComplete) {
+          displayLogs.push({
+            timestamp: new Date().toISOString(),
+            status: "RUNNING",
+            message: "Reconciling source vs Databricks row counts & evaluating DEV Quality Gate...",
+            details: { layer: "RECON", progress: "Reconciling source vs Databricks row counts & evaluating DEV Quality Gate..." },
+          });
+        }
+
+        const bPassed = passedBronzeIds.size;
+        const sPassed = passedSilverIds.size;
+        const gPassed = passedGoldIds.size;
+        const totalCount = initialTotal || statusRes.total_objects || Math.max(passedCount, 1);
+
+        // Weighted 4-Stage Progress:
+        // Stage 1 (Unity Catalog): 0-10% | Stage 2 (Bronze): 10-45% | Stage 3 (Silver): 45-70% | Stage 4 (Gold & Recon): 70-100%
+        let progressPct = 10;
+        let stageStep = 1;
+        if (bPassed > 0 || bronzeTotal > 0) {
+          const bFrac = bronzeTotal > 0 ? Math.min(1, bPassed / bronzeTotal) : 1;
+          progressPct = 10 + Math.round(bFrac * 35);
+          stageStep = bPassed < bronzeTotal ? 2 : 3;
+        }
+        if (sPassed > 0 || (bronzeTotal > 0 && bPassed >= bronzeTotal)) {
+          const sFrac = silverTotal > 0 ? Math.min(1, sPassed / silverTotal) : 1;
+          progressPct = 45 + Math.round(sFrac * 25);
+          stageStep = sPassed < silverTotal ? 3 : 4;
+        }
+        if (gPassed > 0 || (silverTotal > 0 && sPassed >= silverTotal)) {
+          const gFrac = goldTotal > 0 ? Math.min(1, gPassed / goldTotal) : 1;
+          progressPct = 70 + Math.round(gFrac * 18);
+          stageStep = 4;
+        }
+        if (runComplete) {
+          progressPct = 93;
+          stageStep = 4;
+        }
+
+        const lastLog = displayLogs[displayLogs.length - 1];
         const details = lastLog?.details || {};
         const currentAction =
           details.progress ||
@@ -1558,15 +1653,23 @@ function AppInner({
             ? `${lastLog.status === "PASSED" ? "Completed" : "Executing"} ${details.layer || ""} ${lastLog.target_fqn}`.trim()
             : lastLog?.message) ||
           "Executing Delta Lake pipelines & reconciliation on Databricks...";
-        const currentLayer = String(details.layer || (passedCount > 0 ? "BRONZE" : "CATALOG")).toUpperCase();
+
         setDeployLiveFeed({
           run_id: statusRes.run_id,
           status: statusRes.status,
           passed: passedCount,
           total: totalCount,
+          progressPct,
+          stageStep,
+          bronzePassed: bPassed,
+          bronzeTotal,
+          silverPassed: sPassed,
+          silverTotal,
+          goldPassed: gPassed,
+          goldTotal,
+          reconciling: runComplete,
           currentAction,
-          currentLayer,
-          logs: logs.slice(-6),
+          logs: displayLogs,
         });
       } catch {
         // ignore transient polling errors
@@ -1581,7 +1684,7 @@ function AppInner({
       clearInterval(timerId);
       clearInterval(pollId);
     };
-  }, [isDeployOverlayLoading, pid, medArts.length]);
+  }, [isDeployOverlayLoading, pid, medArts]);
 
   const startOperationOverlay = useCallback((title: string, subtitle?: string) => {
     tour.dismissSpotlight();
@@ -14317,8 +14420,8 @@ function AppInner({
                           : "rgba(56, 189, 248, 0.45)"
                       }`,
                       borderRadius: 24,
-                      padding: isDeployOverlayLoading ? "28px 32px" : "36px 40px 32px 40px",
-                      maxWidth: isDeployOverlayLoading ? 620 : 480,
+                      padding: isDeployOverlayLoading ? "28px 34px" : "36px 40px 32px 40px",
+                      maxWidth: isDeployOverlayLoading ? 820 : 480,
                       width: "100%",
                       boxShadow: `0 25px 60px -15px rgba(0, 0, 0, 0.95), 0 0 50px ${
                         operationOverlay.status === "done"
@@ -14479,80 +14582,119 @@ function AppInner({
                         hrs > 0
                           ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
                           : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-                      const pct = deployLiveFeed.total > 0
-                        ? Math.min(100, Math.round((deployLiveFeed.passed / deployLiveFeed.total) * 100))
-                        : 0;
-                      const layerOrder: Record<string, number> = { CATALOG: 1, BRONZE: 2, SILVER: 3, GOLD: 4, RECON: 4 };
-                      const curOrder = layerOrder[deployLiveFeed.currentLayer] || 1;
+                      const pct = deployLiveFeed.progressPct;
+                      const curOrder = deployLiveFeed.stageStep;
                       return (
-                        <div style={{ width: "100%", textAlign: "left", display: "flex", flexDirection: "column", gap: 10 }}>
+                        <div style={{ width: "100%", textAlign: "left", display: "flex", flexDirection: "column", gap: 12 }}>
                           {/* Live Status + Elapsed Timer Row */}
                           <div style={{
                             display: "flex", alignItems: "center", justifyContent: "space-between",
-                            padding: "10px 14px", borderRadius: 12,
+                            padding: "12px 16px", borderRadius: 12,
                             background: "rgba(15, 23, 42, 0.9)", border: "1px solid rgba(56, 189, 248, 0.3)",
                           }}>
-                            <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1, paddingRight: 12 }}>
-                              <span style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "#38bdf8" }}>
-                                ● Current Backend Activity ({deployLiveFeed.passed}/{deployLiveFeed.total} Artifacts · {pct}%)
+                            <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1, paddingRight: 16 }}>
+                              <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "#38bdf8" }}>
+                                ● Current Backend Activity ({deployLiveFeed.passed}/{deployLiveFeed.total} Artifacts · {pct}% Overall)
                               </span>
-                              <span style={{ fontSize: 12.5, fontWeight: 600, color: "#f1f5f9", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                              <span style={{ fontSize: 13.5, fontWeight: 600, color: "#f1f5f9", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                                 {deployLiveFeed.currentAction}
                               </span>
                             </div>
                             <div style={{ textAlign: "right", flexShrink: 0 }}>
-                              <div style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.08em", color: "#94a3b8", fontWeight: 700 }}>Elapsed</div>
-                              <div style={{ fontSize: 15, fontFamily: "monospace", fontWeight: 800, color: "#38bdf8" }}>{elapsedStr}</div>
+                              <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.08em", color: "#94a3b8", fontWeight: 700 }}>Elapsed</div>
+                              <div style={{ fontSize: 16, fontFamily: "monospace", fontWeight: 800, color: "#38bdf8" }}>{elapsedStr}</div>
                             </div>
                           </div>
 
-                          {/* Artifact Progress Bar */}
-                          <div style={{ width: "100%", height: 7, background: "rgba(30, 41, 59, 0.9)", borderRadius: 999, overflow: "hidden", border: "1px solid rgba(56, 189, 248, 0.25)" }}>
-                            <div style={{
-                              width: `${Math.max(4, pct)}%`, height: "100%",
-                              background: "linear-gradient(90deg, #0284c7, #38bdf8, #34d399)",
-                              transition: "width 0.4s ease", borderRadius: 999,
-                            }} />
+                          {/* Smooth 4-Stage Weighted Progress Bar */}
+                          <div style={{ width: "100%", height: 9, background: "rgba(30, 41, 59, 0.9)", borderRadius: 999, overflow: "hidden", border: "1px solid rgba(56, 189, 248, 0.25)" }}>
+                            <div
+                              className="deploy-progress-fill"
+                              style={{
+                                width: `${Math.max(4, pct)}%`,
+                                height: "100%",
+                                borderRadius: 999,
+                              }}
+                            />
                           </div>
 
-                          {/* 4-Stage Layer Tracker */}
-                          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, fontSize: 11, textAlign: "center" }}>
+                          {/* 4-Stage Layer Tracker with Live Counts */}
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, fontSize: 11.5, textAlign: "center" }}>
                             {[
-                              { id: 1, name: "1. Unity Catalog" },
-                              { id: 2, name: "2. Bronze Load" },
-                              { id: 3, name: "3. Silver Views" },
-                              { id: 4, name: "4. Gold & Recon" },
+                              {
+                                id: 1,
+                                title: "1. Unity Catalog",
+                                sub: curOrder > 1 ? "✓ Schemas Ready" : "● Initializing",
+                              },
+                              {
+                                id: 2,
+                                title: `2. Bronze (${deployLiveFeed.bronzeTotal})`,
+                                sub: curOrder > 2
+                                  ? `✓ ${deployLiveFeed.bronzePassed}/${deployLiveFeed.bronzeTotal} Done`
+                                  : curOrder === 2
+                                  ? `● ${deployLiveFeed.bronzePassed}/${deployLiveFeed.bronzeTotal} Loading`
+                                  : "⏳ Queued",
+                              },
+                              {
+                                id: 3,
+                                title: `3. Silver (${deployLiveFeed.silverTotal})`,
+                                sub: curOrder > 3
+                                  ? `✓ ${deployLiveFeed.silverPassed}/${deployLiveFeed.silverTotal} Done`
+                                  : curOrder === 3
+                                  ? `● ${deployLiveFeed.silverPassed}/${deployLiveFeed.silverTotal} Building`
+                                  : "⏳ Queued",
+                              },
+                              {
+                                id: 4,
+                                title: `4. Gold & Recon`,
+                                sub: deployLiveFeed.reconciling
+                                  ? "● Reconciling..."
+                                  : curOrder === 4
+                                  ? `● ${deployLiveFeed.goldPassed}/${deployLiveFeed.goldTotal} Gold`
+                                  : "⏳ Queued",
+                              },
                             ].map((st) => {
                               const done = curOrder > st.id;
                               const active = curOrder === st.id;
                               return (
                                 <div key={st.id} style={{
-                                  padding: "6px 4px", borderRadius: 8, fontWeight: 600,
+                                  padding: "8px 6px", borderRadius: 10,
                                   background: done ? "rgba(16, 185, 129, 0.16)" : active ? "rgba(56, 189, 248, 0.18)" : "rgba(30, 41, 59, 0.6)",
-                                  border: `1px solid ${done ? "rgba(16, 185, 129, 0.45)" : active ? "rgba(56, 189, 248, 0.5)" : "rgba(71, 85, 105, 0.4)"}`,
+                                  border: `1px solid ${done ? "rgba(16, 185, 129, 0.45)" : active ? "rgba(56, 189, 248, 0.55)" : "rgba(71, 85, 105, 0.4)"}`,
                                   color: done ? "#34d399" : active ? "#7dd3fc" : "#64748b",
+                                  transition: "all 0.3s ease",
                                 }}>
-                                  {done ? `✓ ${st.name.slice(3)}` : st.name}
+                                  <div style={{ fontWeight: 700 }}>{st.title}</div>
+                                  <div style={{ fontSize: 10.5, fontWeight: 600, marginTop: 2 }}>{st.sub}</div>
                                 </div>
                               );
                             })}
                           </div>
 
-                          {/* Live Backend Log Feed */}
-                          <div style={{
-                            background: "#020617", border: "1px solid rgba(51, 65, 85, 0.8)", borderRadius: 10,
-                            padding: "10px 12px", maxHeight: 132, overflowY: "auto", fontFamily: "monospace", fontSize: 11, lineHeight: 1.5,
-                          }}>
+                          {/* Live Scrollable Query Execution Log Feed */}
+                          <div
+                            ref={deployLogBoxRef}
+                            style={{
+                              background: "#020617", border: "1px solid rgba(51, 65, 85, 0.85)", borderRadius: 12,
+                              padding: "12px 14px", maxHeight: 220, overflowY: "auto", fontFamily: "monospace", fontSize: 11.5, lineHeight: 1.6,
+                            }}
+                          >
                             {deployLiveFeed.logs.length === 0 ? (
-                              <div style={{ color: "#64748b" }}>Waiting for Databricks SQL Warehouse execution logs...</div>
+                              <div style={{ color: "#64748b" }}>Waiting for Databricks SQL Warehouse query execution logs...</div>
                             ) : (
                               deployLiveFeed.logs.map((lg: any, idx: number) => {
                                 const d = lg.details || {};
-                                const msgText = d.progress || lg.target_fqn || lg.message || "Executing step...";
+                                const msgText = d.progress || lg.target_fqn || lg.message || "Executing query...";
                                 const stColor = lg.status === "PASSED" ? "#34d399" : lg.status === "FAILED" ? "#f87171" : "#fbbf24";
+                                const ts = lg.timestamp ? new Date(lg.timestamp).toLocaleTimeString("en-GB", { hour12: false }) : "";
                                 return (
-                                  <div key={idx} style={{ color: "#cbd5e1", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                    <span style={{ color: stColor, fontWeight: 700, marginRight: 6 }}>[{lg.status || "INFO"}]</span>
+                                  <div
+                                    key={lg.id || idx}
+                                    className="deploy-log-row-anim"
+                                    style={{ color: "#cbd5e1", padding: "2px 0", wordBreak: "break-word" }}
+                                  >
+                                    {ts && <span style={{ color: "#64748b", marginRight: 8 }}>[{ts}]</span>}
+                                    <span style={{ color: stColor, fontWeight: 700, marginRight: 8 }}>[{lg.status || "INFO"}]</span>
                                     <span>{d.layer ? `${d.layer} · ` : ""}{msgText}</span>
                                   </div>
                                 );
