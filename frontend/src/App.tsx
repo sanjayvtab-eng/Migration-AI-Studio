@@ -1508,7 +1508,10 @@ function AppInner({
     passed: number;
     total: number;
     progressPct: number;
+    overallPct?: number;
     stageStep: number;
+    activeEnv?: string;
+    isFullChain?: boolean;
     bronzePassed: number;
     bronzeTotal: number;
     silverPassed: number;
@@ -1520,9 +1523,13 @@ function AppInner({
     logs: any[];
   } | null>(null);
 
+  const overlayTitleLower = (operationOverlay?.title || "").toLowerCase();
   const isDeployOverlayLoading =
     operationOverlay?.status === "loading" &&
-    (operationOverlay?.title || "").toLowerCase().includes("deploy");
+    (overlayTitleLower.includes("deploy") ||
+      overlayTitleLower.includes("full chain") ||
+      overlayTitleLower.includes("promot") ||
+      overlayTitleLower.includes("master"));
 
   useEffect(() => {
     if (deployLogBoxRef.current) {
@@ -1544,12 +1551,23 @@ function AppInner({
     const goldTotal = medArts.filter((a: any) => String(a.layer || "").toUpperCase() === "GOLD").length;
     const initialTotal = medArts.length || 0;
 
+    const isFullChain = overlayTitleLower.includes("full chain") || overlayTitleLower.includes("master");
+    const explicitEnv = overlayTitleLower.includes("prod")
+      ? "prod"
+      : overlayTitleLower.includes("uat")
+        ? "uat"
+        : overlayTitleLower.includes("test")
+          ? "test"
+          : "dev";
+
     setDeployElapsedSec(0);
     setDeployLiveFeed({
       passed: 0,
       total: initialTotal,
       progressPct: 6,
       stageStep: 1,
+      activeEnv: explicitEnv.toUpperCase(),
+      isFullChain,
       bronzePassed: 0,
       bronzeTotal,
       silverPassed: 0,
@@ -1557,7 +1575,9 @@ function AppInner({
       goldPassed: 0,
       goldTotal,
       reconciling: false,
-      currentAction: "Initializing Databricks Unity Catalog & execution plan...",
+      currentAction: isFullChain
+        ? "Initializing Full Chain execution (DEV → TEST → UAT → PROD)..."
+        : `Initializing Databricks ${explicitEnv.toUpperCase()} Unity Catalog & execution plan...`,
       logs: [],
     });
 
@@ -1568,16 +1588,42 @@ function AppInner({
     let cancelled = false;
     const pollStatus = async () => {
       try {
-        const statusRes: any = await requestApi(`/projects/${pid}/medallion/deployments/dev/status`).catch(() => null);
+        let activeEnv = explicitEnv;
+        if (isFullChain) {
+          const masterLatest: any = await requestApi(`/projects/${pid}/master-migration/latest`).catch(() => null);
+          if (cancelled) return;
+          const curStage = String(masterLatest?.execution?.current_stage || "").toUpperCase();
+          if (curStage.includes("PROD")) activeEnv = "prod";
+          else if (curStage.includes("UAT")) activeEnv = "uat";
+          else if (curStage.includes("TEST")) activeEnv = "test";
+          else activeEnv = "dev";
+        }
+
+        const statusUrl =
+          activeEnv === "dev"
+            ? `/projects/${pid}/medallion/deployments/dev/status`
+            : `/projects/${pid}/promotions/${activeEnv}/status`;
+        const statusRes: any = await requestApi(statusUrl).catch(() => null);
         if (cancelled || !statusRes) return;
+
         let logs: any[] = [];
         let passedCount = statusRes.deployed_count || 0;
-        if (statusRes.run_id) {
-          const logRes: any = await requestApi(`/projects/${pid}/medallion/deployments/${statusRes.run_id}/logs`).catch(() => null);
+        if (activeEnv === "dev") {
+          if (statusRes.run_id) {
+            const logRes: any = await requestApi(`/projects/${pid}/medallion/deployments/${statusRes.run_id}/logs`).catch(() => null);
+            if (cancelled) return;
+            if (logRes?.logs) {
+              logs = logRes.logs;
+              if (typeof logRes.passed === "number") passedCount = logRes.passed;
+            }
+          }
+        } else {
+          const logRes: any = await requestApi(`/projects/${pid}/promotions/${activeEnv}/logs?limit=300`).catch(() => null);
           if (cancelled) return;
           if (logRes?.logs) {
-            logs = logRes.logs;
-            if (typeof logRes.passed === "number") passedCount = logRes.passed;
+            const rawLogs = logRes.logs;
+            const runLogs = statusRes.run_id ? rawLogs.filter((l: any) => l.run_id === statusRes.run_id) : rawLogs;
+            logs = runLogs.length > 0 ? runLogs : rawLogs;
           }
         }
 
@@ -1618,8 +1664,8 @@ function AppInner({
           displayLogs.push({
             timestamp: new Date().toISOString(),
             status: "RUNNING",
-            message: "Reconciling source vs Databricks row counts & evaluating DEV Quality Gate...",
-            details: { layer: "RECON", progress: "Reconciling source vs Databricks row counts & evaluating DEV Quality Gate..." },
+            message: `Reconciling source vs Databricks row counts & evaluating ${activeEnv.toUpperCase()} Quality Gate...`,
+            details: { layer: "RECON", progress: `Reconciling source vs Databricks row counts & evaluating ${activeEnv.toUpperCase()} Quality Gate...` },
           });
         }
 
@@ -1652,14 +1698,18 @@ function AppInner({
           stageStep = 4;
         }
 
+        const envIndex = activeEnv === "prod" ? 3 : activeEnv === "uat" ? 2 : activeEnv === "test" ? 1 : 0;
+        const overallPct = isFullChain ? Math.min(99, envIndex * 25 + Math.round(progressPct * 0.25)) : progressPct;
+
         const lastLog = displayLogs[displayLogs.length - 1];
         const details = lastLog?.details || {};
-        const currentAction =
+        const rawAction =
           details.progress ||
           (lastLog?.target_fqn
             ? `${lastLog.status === "PASSED" ? "Completed" : "Executing"} ${details.layer || ""} ${lastLog.target_fqn}`.trim()
             : lastLog?.message) ||
-          "Executing Delta Lake pipelines & reconciliation on Databricks...";
+          `Executing Delta Lake pipelines & reconciliation on Databricks ${activeEnv.toUpperCase()}...`;
+        const currentAction = isFullChain ? `[${activeEnv.toUpperCase()}] ${rawAction}` : rawAction;
 
         setDeployLiveFeed({
           run_id: statusRes.run_id,
@@ -1667,7 +1717,10 @@ function AppInner({
           passed: passedCount,
           total: totalCount,
           progressPct,
+          overallPct,
           stageStep,
+          activeEnv: activeEnv.toUpperCase(),
+          isFullChain,
           bronzePassed: bPassed,
           bronzeTotal,
           silverPassed: sPassed,
@@ -1691,7 +1744,7 @@ function AppInner({
       clearInterval(timerId);
       clearInterval(pollId);
     };
-  }, [isDeployOverlayLoading, pid, medArts]);
+  }, [isDeployOverlayLoading, overlayTitleLower, pid, medArts]);
 
   const startOperationOverlay = useCallback((title: string, subtitle?: string) => {
     tour.dismissSpotlight();
@@ -2839,6 +2892,10 @@ function AppInner({
     }
     setBusy(true);
     setMasterRunning(true);
+    startOperationOverlay(
+      isResume ? "Resuming Full Chain (DEV → TEST → UAT → PROD)" : "Executing Full Chain (DEV → TEST → UAT → PROD)",
+      "Orchestrating governed end-to-end migration, reconciliation & quality gates across DEV, TEST, UAT, and PROD..."
+    );
     setMsg(isResume ? "Resuming from the last passed checkpoint..." : "Executing the authorized end-to-end migration...");
     try {
       const result: any = await api(`/projects/${pid}/master-migration/execute`, {
@@ -2851,14 +2908,16 @@ function AppInner({
         }),
       });
       setMasterExecution(result);
-      setMsg(
+      const outcomeMsg =
         result.status === "COMPLETED"
           ? "SQL Server migration completed through PROD with all quality gates passed."
-          : `Master workflow stopped at ${result.failed_stage || "a governed gate"}.`,
-      );
+          : `Master workflow stopped at ${result.failed_stage || "a governed gate"}.`;
+      setMsg(outcomeMsg);
+      finishOperationOverlay(outcomeMsg, result.status !== "COMPLETED");
       await refresh();
     } catch (e: any) {
       setMsg(e.message);
+      finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
       setMasterRunning(false);
@@ -3200,6 +3259,10 @@ function AppInner({
     if (!productionConfirmed) return;
     setBusy(true);
     setPromotionRunning(true);
+    startOperationOverlay(
+      `Deploying to Databricks ${target}`,
+      `Executing governed ${target} promotion, Delta Lake tables, reconciliation & quality gate...`
+    );
     setMsg(`Executing governed ${target} promotion...`);
     try {
       const result: any = await api(`/projects/${pid}/prompt-promotion/execute`, {
@@ -3210,14 +3273,16 @@ function AppInner({
         }),
       });
       setPromotionExecution(result);
-      setMsg(
+      const outcomeMsg =
         result.status === "COMPLETED"
           ? `${target} promotion, reconciliation, and quality gate completed successfully.`
-          : `${target} promotion status: ${result.status}`,
-      );
+          : `${target} promotion status: ${result.status}`;
+      setMsg(outcomeMsg);
+      finishOperationOverlay(outcomeMsg, result.status !== "COMPLETED");
       await refresh();
     } catch (e: any) {
       setMsg(e.message);
+      finishOperationOverlay(e.message, true);
     } finally {
       setBusy(false);
       setPromotionRunning(false);
@@ -11626,7 +11691,7 @@ function AppInner({
                         const result: any = await api(`/projects/${pid}/promotions/test/deploy`, { method: "POST" });
                         setTestPromotion(result);
                         return result;
-                      })}
+                      }, "Deploying to Databricks TEST")}
                     >
                       <Play size={15} /> Promote and Deploy to TEST
                     </button>
@@ -11749,7 +11814,7 @@ function AppInner({
                         const result: any = await api(`/projects/${pid}/promotions/uat/deploy`, { method: "POST" });
                         setUatPromotion(result);
                         return result;
-                      })}
+                      }, "Deploying to Databricks UAT")}
                     >
                       <Play size={15} /> Promote and Deploy to UAT
                     </button>
@@ -11869,7 +11934,7 @@ function AppInner({
                         const releaseId = prodPrecheck?.source_deployment_run_id;
                         const result: any = await api(`/projects/${pid}/promotions/prod/deploy`, { method: "POST", body: JSON.stringify({confirmation_text: confirmation, release_id: releaseId}) });
                         setProdPromotion(result); return result;
-                      })}>
+                      }, "Deploying to Databricks PROD")}>
                       <Play size={15} /> Promote and Deploy to PROD
                     </button>
                     <button disabled={!pid || busy || prodPromotion?.status !== "PASSED"}
@@ -14589,27 +14654,120 @@ function AppInner({
                         hrs > 0
                           ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
                           : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-                      const pct = deployLiveFeed.progressPct;
+                      const pct = deployLiveFeed.isFullChain
+                        ? (deployLiveFeed.overallPct ?? deployLiveFeed.progressPct)
+                        : deployLiveFeed.progressPct;
                       const curOrder = deployLiveFeed.stageStep;
+                      const totalArts = Math.max(1, deployLiveFeed.total || 16);
+                      const initialEstSec = Math.max(
+                        deployLiveFeed.isFullChain ? 180 : 60,
+                        totalArts * (deployLiveFeed.isFullChain ? 28 : 8)
+                      );
+                      const estTotalSec =
+                        pct > 10 && deployElapsedSec >= 4
+                          ? Math.max(deployElapsedSec + 5, Math.round((deployElapsedSec / pct) * 100))
+                          : initialEstSec;
+                      const remainingSec = Math.max(0, estTotalSec - deployElapsedSec);
+                      const rHrs = Math.floor(remainingSec / 3600);
+                      const rMins = Math.floor((remainingSec % 3600) / 60);
+                      const rSecs = remainingSec % 60;
+                      const remainingStr =
+                        rHrs > 0
+                          ? `${String(rHrs).padStart(2, "0")}:${String(rMins).padStart(2, "0")}:${String(rSecs).padStart(2, "0")}`
+                          : `${String(rMins).padStart(2, "0")}:${String(rSecs).padStart(2, "0")}`;
+
                       return (
                         <div style={{ width: "100%", textAlign: "left", display: "flex", flexDirection: "column", gap: 12 }}>
-                          {/* Live Status + Elapsed Timer Row */}
+                          {deployLiveFeed.isFullChain && (
+                            <div style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 8,
+                              flexWrap: "wrap",
+                            }}>
+                              {(["DEV", "TEST", "UAT", "PROD"] as const).map((envName, idx) => {
+                                const activeIdx = ["DEV", "TEST", "UAT", "PROD"].indexOf(deployLiveFeed.activeEnv || "DEV");
+                                const isDone = idx < activeIdx;
+                                const isCur = idx === activeIdx;
+                                return (
+                                  <span
+                                    key={envName}
+                                    style={{
+                                      fontSize: 11.5,
+                                      fontWeight: 800,
+                                      letterSpacing: "0.08em",
+                                      padding: "3px 10px",
+                                      borderRadius: 999,
+                                      border: isCur
+                                        ? "1px solid rgba(56, 189, 248, 0.75)"
+                                        : isDone
+                                          ? "1px solid rgba(16, 185, 129, 0.45)"
+                                          : "1px solid rgba(148, 163, 184, 0.25)",
+                                      background: isCur
+                                        ? "rgba(14, 165, 233, 0.22)"
+                                        : isDone
+                                          ? "rgba(16, 185, 129, 0.16)"
+                                          : "rgba(15, 23, 42, 0.5)",
+                                      color: isCur ? "#7dd3fc" : isDone ? "#34d399" : "#64748b",
+                                      boxShadow: isCur ? "0 0 12px rgba(56, 189, 248, 0.45)" : "none",
+                                    }}
+                                  >
+                                    {isDone ? `✓ ${envName}` : isCur ? `● ${envName}` : envName}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Live Status + Estimated Remaining Countdown Row */}
                           <div style={{
                             display: "flex", alignItems: "center", justifyContent: "space-between",
-                            padding: "12px 16px", borderRadius: 12,
-                            background: "rgba(15, 23, 42, 0.9)", border: "1px solid rgba(56, 189, 248, 0.3)",
+                            padding: "14px 18px", borderRadius: 12,
+                            background: "rgba(15, 23, 42, 0.92)",
+                            border: "1px solid rgba(56, 189, 248, 0.4)",
+                            boxShadow: "0 0 20px rgba(14, 165, 233, 0.16)",
                           }}>
-                            <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1, paddingRight: 16 }}>
-                              <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "#38bdf8" }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1, paddingRight: 16 }}>
+                              <span style={{
+                                fontSize: 15,
+                                fontWeight: 800,
+                                textTransform: "uppercase",
+                                letterSpacing: "0.06em",
+                                color: "#7dd3fc",
+                                textShadow: "0 0 12px rgba(56, 189, 248, 0.85), 0 0 24px rgba(14, 165, 233, 0.45)",
+                              }}>
                                 ● Current Backend Activity ({deployLiveFeed.passed}/{deployLiveFeed.total} Artifacts · {pct}% Overall)
                               </span>
-                              <span style={{ fontSize: 13.5, fontWeight: 600, color: "#f1f5f9", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                              <span style={{
+                                fontSize: 15.5,
+                                fontWeight: 700,
+                                color: "#f8fafc",
+                                textShadow: "0 0 10px rgba(248, 250, 252, 0.25)",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}>
                                 {deployLiveFeed.currentAction}
                               </span>
                             </div>
                             <div style={{ textAlign: "right", flexShrink: 0 }}>
-                              <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.08em", color: "#94a3b8", fontWeight: 700 }}>Elapsed</div>
-                              <div style={{ fontSize: 16, fontFamily: "monospace", fontWeight: 800, color: "#38bdf8" }}>{elapsedStr}</div>
+                              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.08em", color: "#7dd3fc", fontWeight: 700 }}>
+                                Est. Remaining
+                              </div>
+                              <div style={{
+                                fontSize: 22,
+                                fontFamily: "monospace",
+                                fontWeight: 800,
+                                color: "#38bdf8",
+                                textShadow: "0 0 14px rgba(56, 189, 248, 0.7)",
+                                lineHeight: 1.15,
+                              }}>
+                                ~{remainingStr}
+                              </div>
+                              <div style={{ fontSize: 10.5, fontFamily: "monospace", color: "#94a3b8", marginTop: 2 }}>
+                                Elapsed {elapsedStr}
+                              </div>
                             </div>
                           </div>
 
