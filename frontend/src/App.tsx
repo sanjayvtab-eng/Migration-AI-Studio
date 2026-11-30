@@ -1587,7 +1587,14 @@ function AppInner({
         let runComplete = false;
         const displayLogs: any[] = [];
 
-        for (const lg of logs) {
+        // Sort chronologically (oldest -> newest) so new logs always append at the bottom
+        const chronoLogs = [...logs].sort((a: any, b: any) => {
+          const ta = a?.timestamp ? new Date(a.timestamp).getTime() : 0;
+          const tb = b?.timestamp ? new Date(b.timestamp).getTime() : 0;
+          return ta - tb;
+        });
+
+        for (const lg of chronoLogs) {
           const d = lg.details || {};
           const lyr = String(d.layer || "").toUpperCase();
           if (d.medallion_run_complete) runComplete = true;
@@ -14409,7 +14416,7 @@ function AppInner({
                   }}
                 >
                   <div
-                    className="global-loading-card"
+                    className={`global-loading-card ${isDeployOverlayLoading ? "deploy-wide" : ""}`}
                     style={{
                       background: "linear-gradient(145deg, #0b132b 0%, #0f172a 60%, #030712 100%)",
                       border: `1.5px solid ${
@@ -14675,27 +14682,62 @@ function AppInner({
                           <div
                             ref={deployLogBoxRef}
                             style={{
-                              background: "#020617", border: "1px solid rgba(51, 65, 85, 0.85)", borderRadius: 12,
-                              padding: "12px 14px", maxHeight: 220, overflowY: "auto", fontFamily: "monospace", fontSize: 11.5, lineHeight: 1.6,
+                              background: "#020617", border: "1px solid rgba(56, 189, 248, 0.28)", borderRadius: 12,
+                              padding: "14px 16px", height: 300, maxHeight: 340, overflowY: "auto",
+                              fontFamily: "'JetBrains Mono', 'Fira Code', monospace", fontSize: 13.5, lineHeight: 1.7,
                             }}
                           >
                             {deployLiveFeed.logs.length === 0 ? (
-                              <div style={{ color: "#64748b" }}>Waiting for Databricks SQL Warehouse query execution logs...</div>
+                              <div style={{ color: "#94a3b8", fontWeight: 600 }}>Waiting for Databricks SQL Warehouse query execution logs...</div>
                             ) : (
                               deployLiveFeed.logs.map((lg: any, idx: number) => {
                                 const d = lg.details || {};
                                 const msgText = d.progress || lg.target_fqn || lg.message || "Executing query...";
-                                const stColor = lg.status === "PASSED" ? "#34d399" : lg.status === "FAILED" ? "#f87171" : "#fbbf24";
+                                const stUpper = String(lg.status || "INFO").toUpperCase();
+                                const stColor = stUpper === "PASSED" ? "#34d399" : stUpper === "FAILED" ? "#f87171" : stUpper === "RUNNING" ? "#fbbf24" : "#38bdf8";
+                                const stBg = stUpper === "PASSED" ? "rgba(16, 185, 129, 0.16)" : stUpper === "FAILED" ? "rgba(239, 68, 68, 0.16)" : stUpper === "RUNNING" ? "rgba(245, 158, 11, 0.16)" : "rgba(56, 189, 248, 0.16)";
+                                const layerUpper = String(d.layer || "").toUpperCase();
+                                const layerColor =
+                                  layerUpper === "BRONZE" ? "#fb923c"
+                                  : layerUpper === "SILVER" ? "#e2e8f0"
+                                  : layerUpper === "GOLD" ? "#facc15"
+                                  : layerUpper === "RECON" ? "#2dd4bf"
+                                  : "#a78bfa";
                                 const ts = lg.timestamp ? new Date(lg.timestamp).toLocaleTimeString("en-GB", { hour12: false }) : "";
                                 return (
                                   <div
                                     key={lg.id || idx}
                                     className="deploy-log-row-anim"
-                                    style={{ color: "#cbd5e1", padding: "2px 0", wordBreak: "break-word" }}
+                                    style={{
+                                      color: "#f8fafc",
+                                      fontWeight: 600,
+                                      padding: "4px 0",
+                                      borderBottom: "1px solid rgba(30, 41, 59, 0.55)",
+                                      wordBreak: "break-word",
+                                      display: "flex",
+                                      alignItems: "baseline",
+                                      gap: 8,
+                                      flexWrap: "wrap",
+                                    }}
                                   >
-                                    {ts && <span style={{ color: "#64748b", marginRight: 8 }}>[{ts}]</span>}
-                                    <span style={{ color: stColor, fontWeight: 700, marginRight: 8 }}>[{lg.status || "INFO"}]</span>
-                                    <span>{d.layer ? `${d.layer} · ` : ""}{msgText}</span>
+                                    {ts && <span style={{ color: "#93c5fd", fontWeight: 700, flexShrink: 0 }}>[{ts}]</span>}
+                                    <span style={{
+                                      color: stColor,
+                                      background: stBg,
+                                      padding: "1px 7px",
+                                      borderRadius: 5,
+                                      fontWeight: 800,
+                                      fontSize: 12,
+                                      flexShrink: 0,
+                                    }}>
+                                      {stUpper}
+                                    </span>
+                                    {layerUpper && (
+                                      <span style={{ color: layerColor, fontWeight: 800, flexShrink: 0 }}>
+                                        {layerUpper}
+                                      </span>
+                                    )}
+                                    <span style={{ color: "#f8fafc", fontWeight: 700 }}>{msgText}</span>
                                   </div>
                                 );
                               })
