@@ -40,7 +40,13 @@ from app.services.type_compatibility import (
 )
 from app.services.rules import map_sqlserver_type
 from app.services.databricks_client import TRANSIENT
-from app.services.source_adapters import adapter_for_source
+from app.services.source_adapters import adapter_for_source, normalize_engine
+
+
+def _use_local_connector(source: MigrationSource) -> bool:
+    if normalize_engine(getattr(source, "engine", None)) == "SNOWFLAKE":
+        return False
+    return connector_info(source.id).get("mode") == "CONNECTOR"
 
 
 BULK_THRESHOLD = 5000
@@ -234,7 +240,7 @@ def _source_rows(
     columns: list[MigrationColumn],
     max_rows: int | None,
 ):
-    if connector_info(source.id)["mode"] == "CONNECTOR":
+    if _use_local_connector(source):
         with TableStream(source.id, table, columns, max_rows) as stream:
             yield stream
         return
@@ -244,7 +250,7 @@ def _source_rows(
 
 
 def _source_count(source: MigrationSource, table: MigrationObject) -> int:
-    if connector_info(source.id)["mode"] == "CONNECTOR":
+    if _use_local_connector(source):
         return int(
             connector_request(
                 source.id,
@@ -268,8 +274,9 @@ def preflight(
         if not source or source.project_id != project_id:
             blockers.append(f"Source profile missing for {table.schema_name}.{table.object_name}")
             continue
-        connection = connector_info(source.id)
-        if connection["mode"] == "CONNECTOR" and connection["status"] != "ONLINE":
+        is_local = _use_local_connector(source)
+        connection = connector_info(source.id) if is_local else {"mode": "DIRECT", "status": "ONLINE"}
+        if is_local and connection["status"] != "ONLINE":
             blockers.append(f"Local connector is offline for source {source.profile_name}")
         if not columns:
             blockers.append(f"No discovered columns for {table.schema_name}.{table.object_name}")
@@ -446,8 +453,7 @@ def _load_table_via_parquet_copy_into(db, project_id, source, table, columns, wr
     volume_path = f"/Volumes/{catalog}/bronze/_migration_staging/{project_id}/{table.object_name}_{uid('bulk')}.parquet"
     count = 0
     try:
-        connection = connector_info(source.id)
-        if connection.get("mode") == "CONNECTOR":
+        if _use_local_connector(source):
             config = environment_provisioning.get_configuration(db, project_id)
             db_token = environment_provisioning._token(config)
             agent_req = {
@@ -539,8 +545,7 @@ def _load_table(
         )
     except Exception:
         pass
-    connection = connector_info(source.id)
-    if connection["mode"] == "CONNECTOR":
+    if _use_local_connector(source):
         connector_request(source.id, "test")
 
     source_total = _source_count(source, table)

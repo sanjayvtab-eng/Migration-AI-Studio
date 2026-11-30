@@ -13,7 +13,10 @@ TYPE_MAP = {
     "integer":"INT", "serial":"INT", "bigserial":"BIGINT", "boolean":"BOOLEAN", "bool":"BOOLEAN",
     "bytea":"BINARY", "raw":"BINARY", "long raw":"BINARY", "longblob":"BINARY", "mediumblob":"BINARY",
     "tinyblob":"BINARY", "longtext":"STRING", "mediumtext":"STRING", "tinytext":"STRING",
-    "double precision":"DOUBLE", "character varying":"STRING"
+    "double precision":"DOUBLE", "character varying":"STRING",
+    "variant":"STRING", "object":"STRING", "array":"STRING",
+    "timestamp_ntz":"TIMESTAMP", "timestamp_ltz":"TIMESTAMP", "timestamp_tz":"TIMESTAMP",
+    "float4":"FLOAT", "float8":"DOUBLE", "double":"DOUBLE", "string":"STRING", "fixed":"DECIMAL(38,0)"
 }
 
 def map_sqlserver_type(name: str, precision: int|None=None, scale: int|None=None) -> str:

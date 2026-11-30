@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     oracle_schema: str | None = None
     oracle_username: str | None = None
     oracle_password: str | None = None
+    snowflake_account: str | None = None
+    snowflake_warehouse: str | None = None
+    snowflake_role: str | None = None
+    snowflake_schema: str = "PUBLIC"
+    snowflake_username: str | None = None
+    snowflake_password: str | None = None
 
     databricks_host: str | None = None
     databricks_http_path: str | None = None

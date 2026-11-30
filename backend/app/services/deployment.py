@@ -40,7 +40,13 @@ from app.services.databricks_client import execute_sql, databricks_connection, w
 from app.services.engine import compare_schema, topo_order, uid
 from app.services.discovery import test_sqlserver_connection
 from app.services.source_connector import connector_info, request as connector_request, TableStream
-from app.services.source_adapters import adapter_for_source
+from app.services.source_adapters import adapter_for_source, normalize_engine
+
+
+def _use_local_connector(source: MigrationSource) -> bool:
+    if normalize_engine(getattr(source, "engine", None)) == "SNOWFLAKE":
+        return False
+    return connector_info(source.id).get("mode") == "CONNECTOR"
 from app.services.sql_preflight import (
     compiler_identifier_repair, split_sql, validate_databricks_sql,
 )
@@ -852,7 +858,7 @@ def _source_connection_string(src: MigrationSource) -> str:
 
 @contextmanager
 def _source_rows(src, obj, cols, sql_text, max_rows):
-    if connector_info(src.id)["mode"] == "CONNECTOR":
+    if _use_local_connector(src):
         with TableStream(src.id, obj, cols, max_rows) as stream:
             yield stream
     else:
@@ -873,7 +879,7 @@ def load_bronze_table(db: Session, project_id: str, obj: MigrationObject, mappin
     src = db.get(MigrationSource, obj.source_id)
     if not src or src.project_id != project_id:
         raise RuntimeError("Source profile not found for Bronze load")
-    if connector_info(src.id)["mode"] == "CONNECTOR":
+    if _use_local_connector(src):
         connector_request(src.id, "test")
     if load_mode.upper() == "FULL_LOAD":
         existing = execute_sql(f"SELECT COUNT(*) FROM {mapping.target_fqn}", safe_retry=True)
@@ -1293,7 +1299,7 @@ def _routine_exists(target_fqn: str, routine_type: str) -> None:
 
 
 def _source_table_count(source: MigrationSource, obj: MigrationObject) -> int:
-    if connector_info(source.id)["mode"] == "CONNECTOR":
+    if _use_local_connector(source):
         return int(connector_request(source.id, "count", {"schema": obj.schema_name, "table": obj.object_name})["count"])
     return adapter_for_source(source).count_rows(obj)
 

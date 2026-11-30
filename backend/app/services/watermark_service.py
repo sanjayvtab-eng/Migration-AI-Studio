@@ -33,6 +33,7 @@ from app.services.type_compatibility import (
 )
 from app.services.bronze_ingestion import (
     _columns,
+    _use_local_connector,
     _ddl,
     _fqn,
     _parse_fqn,
@@ -185,7 +186,7 @@ def fetch_incremental_rows(
     """
     Open an engine-specific incremental cursor or local connector stream while preserving the canonical row contract.
     """
-    if connector_info(source.id)["mode"] == "CONNECTOR":
+    if _use_local_connector(source):
         stream = TableStream(
             source.id,
             table,
@@ -227,8 +228,7 @@ def run_incremental_table_sync(
     if not source or source.project_id != project_id:
         raise RuntimeError(f"Source profile not found for table {table.object_name}")
 
-    connection = connector_info(source.id)
-    if connection.get("mode") == "CONNECTOR" and connection.get("status") != "ONLINE":
+    if _use_local_connector(source) and connector_info(source.id).get("status") != "ONLINE":
         raise RuntimeError(f"Local connector agent is offline for source {source.profile_name}. Please start the connector agent to sync delta records.")
 
     columns = _columns(db, project_id, table.id)

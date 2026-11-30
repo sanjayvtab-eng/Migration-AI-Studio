@@ -13,13 +13,19 @@ from app.core.config import get_settings
 from app.models.entities import MigrationColumn, MigrationObject, MigrationSource
 
 
-SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE")
-DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521}
-DEFAULT_SCHEMAS = {"POSTGRESQL": "public"}
+SUPPORTED_ENGINES = ("SQLSERVER", "POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE")
+DEFAULT_PORTS = {"SQLSERVER": 1433, "POSTGRESQL": 5432, "MYSQL": 3306, "ORACLE": 1521, "SNOWFLAKE": 443}
+DEFAULT_SCHEMAS = {"POSTGRESQL": "public", "SNOWFLAKE": "PUBLIC"}
 
 
 def normalize_engine(value: str | None) -> str:
-    aliases = {"POSTGRES": "POSTGRESQL", "MARIADB": "MYSQL", "MSSQL": "SQLSERVER"}
+    aliases = {
+        "POSTGRES": "POSTGRESQL",
+        "MARIADB": "MYSQL",
+        "MSSQL": "SQLSERVER",
+        "SF": "SNOWFLAKE",
+        "SNOWFLAKE_CLOUD": "SNOWFLAKE",
+    }
     engine = aliases.get(str(value or "SQLSERVER").strip().upper(), str(value or "SQLSERVER").strip().upper())
     if engine not in SUPPORTED_ENGINES:
         raise ValueError(f"Unsupported source engine: {value}")
@@ -389,20 +395,118 @@ class OracleAdapter(DBAPIAdapter):
         return _canonical_snapshot(self.source.database_name, objects, columns, constraints, self.engine)
 
 
+class SnowflakeAdapter(DBAPIAdapter):
+    engine = "SNOWFLAKE"
+
+    def _account_identifier(self) -> str:
+        raw = str(self.options.get("account") or self.source.server_name or "").strip()
+        for suffix in (".snowflakecomputing.com",):
+            if raw.lower().endswith(suffix):
+                raw = raw[: -len(suffix)]
+        return raw
+
+    def connect(self):
+        import snowflake.connector
+        cfg = get_settings()
+        kwargs: dict[str, Any] = {
+            "account": self._account_identifier(),
+            "user": self.source.username or cfg.snowflake_username,
+            "password": decrypt_password(self.source.credential_ciphertext) or cfg.snowflake_password,
+            "database": self.source.database_name,
+            "schema": (self.source.schema_name or cfg.snowflake_schema or "PUBLIC").upper(),
+        }
+        warehouse = self.options.get("warehouse") or cfg.snowflake_warehouse
+        role = self.options.get("role") or cfg.snowflake_role
+        if warehouse:
+            kwargs["warehouse"] = warehouse
+        if role:
+            kwargs["role"] = role
+        return snowflake.connector.connect(**kwargs)
+
+    def quote_identifier(self, value):
+        return '"' + str(value).replace('"', '""') + '"'
+
+    def qualified(self, schema, name):
+        return f"{self.quote_identifier(schema)}.{self.quote_identifier(name)}"
+
+    def test_connection(self):
+        with self._cursor() as cursor:
+            cursor.execute("SELECT CURRENT_DATABASE(), CURRENT_USER(), CURRENT_VERSION(), CURRENT_WAREHOUSE(), CURRENT_ROLE()")
+            row = cursor.fetchone()
+            database, user, version = row[0], row[1], row[2]
+            warehouse = row[3] if len(row) > 3 else None
+            role = row[4] if len(row) > 4 else None
+        return {
+            "ok": True,
+            "engine": self.engine,
+            "database": database,
+            "user": user,
+            "warehouse": warehouse,
+            "role": role,
+            "product_version": f"Snowflake {version}",
+        }
+
+    def discover_catalog(self):
+        schema = (self.source.schema_name or "PUBLIC").upper()
+        with self._cursor() as cursor:
+            cursor.execute(
+                """SELECT TABLE_SCHEMA AS schema_name, TABLE_NAME AS object_name,
+                    CASE TABLE_TYPE WHEN 'BASE TABLE' THEN 'TABLE' ELSE 'VIEW' END AS object_type
+                    FROM INFORMATION_SCHEMA.TABLES
+                    WHERE TABLE_SCHEMA = %s AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+                    ORDER BY TABLE_NAME""",
+                (schema,),
+            )
+            objects = self._rows(cursor)
+            cursor.execute(
+                """SELECT TABLE_SCHEMA AS schema_name, TABLE_NAME AS object_name, COLUMN_NAME AS column_name,
+                    ORDINAL_POSITION AS ordinal, DATA_TYPE AS data_type,
+                    CHARACTER_MAXIMUM_LENGTH AS max_length, NUMERIC_PRECISION AS "precision",
+                    NUMERIC_SCALE AS "scale", IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS column_default,
+                    IS_IDENTITY AS is_identity
+                    FROM INFORMATION_SCHEMA.COLUMNS
+                    WHERE TABLE_SCHEMA = %s
+                    ORDER BY TABLE_NAME, ORDINAL_POSITION""",
+                (schema,),
+            )
+            columns = self._rows(cursor)
+            constraints: list[dict[str, Any]] = []
+            try:
+                cursor.execute(f"SHOW PRIMARY KEYS IN SCHEMA {self.quote_identifier(schema)}")
+                pk_rows = self._rows(cursor)
+                for r in pk_rows:
+                    constraints.append({
+                        "schema_name": r.get("schema_name") or schema,
+                        "object_name": r.get("table_name"),
+                        "constraint_name": r.get("constraint_name") or f"PK_{r.get('table_name')}",
+                        "constraint_type": "PRIMARY KEY",
+                        "column_name": r.get("column_name"),
+                        "ordinal": r.get("key_sequence") or 1,
+                    })
+            except Exception:
+                constraints = []
+        return _canonical_snapshot(self.source.database_name, objects, columns, constraints, self.engine)
+
+
 def _canonical_snapshot(database: str, objects: list[dict], columns: list[dict], constraints: list[dict], engine: str) -> dict[str, Any]:
     by_object: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for column in columns:
         key = (str(column["schema_name"]), str(column["object_name"]))
         data_type = str(column.get("data_type") or "").lower()
-        if engine in {"POSTGRESQL", "MYSQL", "ORACLE"} and data_type.startswith("timestamp"):
+        if engine in {"POSTGRESQL", "MYSQL", "ORACLE", "SNOWFLAKE"} and data_type.startswith("timestamp"):
             data_type = "datetime"
         default = column.get("column_default")
+        is_id = (
+            str(column.get("is_identity") or "").upper() in {"YES", "Y", "TRUE", "1"}
+            or "nextval" in str(default or "").lower()
+            or "auto_increment" in str(column.get("extra") or "").lower()
+        )
         by_object.setdefault(key, []).append({
             "name": str(column["column_name"]), "ordinal": int(column.get("ordinal") or 0),
             "type": data_type, "declared_type": data_type, "system_type": data_type,
             "max_length": column.get("max_length"), "precision": column.get("precision"),
             "scale": column.get("scale"), "nullable": str(column.get("is_nullable", "YES")).upper() in {"YES", "Y", "TRUE", "1"},
-            "identity": "nextval" in str(default or "").lower() or "auto_increment" in str(column.get("extra") or "").lower(),
+            "identity": is_id,
             "computed": False, "default": None if default is None else str(default),
         })
     grouped: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
@@ -422,6 +526,11 @@ def _canonical_snapshot(database: str, objects: list[dict], columns: list[dict],
 
 
 def adapter_for_source(source: MigrationSource) -> BaseDatabaseAdapter:
-    adapter = {"SQLSERVER": SQLServerAdapter, "POSTGRESQL": PostgreSQLAdapter,
-               "MYSQL": MySQLAdapter, "ORACLE": OracleAdapter}[normalize_engine(source.engine)]
+    adapter = {
+        "SQLSERVER": SQLServerAdapter,
+        "POSTGRESQL": PostgreSQLAdapter,
+        "MYSQL": MySQLAdapter,
+        "ORACLE": OracleAdapter,
+        "SNOWFLAKE": SnowflakeAdapter,
+    }[normalize_engine(source.engine)]
     return adapter(source)

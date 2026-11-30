@@ -75,6 +75,9 @@ class SourceIn(BaseModel):
     auth_mode: str | None = None
     connection_mode: str | None = None
     driver: str | None = None
+    warehouse: str | None = None
+    role: str | None = None
+    account: str | None = None
 class SnapshotIn(BaseModel): source_id:str; snapshot:dict
 class MappingIn(BaseModel): environment:str="DEV"; catalog:str
 class ArtifactIn(BaseModel): object_id:str; environment:str="DEV"
@@ -1342,14 +1345,15 @@ def source_test(project_id:str,source_id:str,db:Session=Depends(get_db),current_
     if is_demo_user(current_user.get("sub")):
         return get_demo_mock_test_result(src)
     try:
+        is_cloud_direct = normalize_engine(src.engine) == "SNOWFLAKE"
         conn_meta = connector_info(src.id)
-        if conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
+        if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             result = connector_request(src.id, "test")
         else:
             try:
                 result = adapter_for_source(src).test_connection()
             except Exception as direct_err:
-                if conn_meta["mode"] == "CONNECTOR":
+                if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR":
                     result = connector_request(src.id, "test")
                 else:
                     raise direct_err
@@ -1373,8 +1377,9 @@ def discovery_live(project_id:str,source_id:str,db:Session=Depends(get_db),curre
             pass
         return {"counts": counts, "database": snap.get("database"), "objects": len(snap.get("objects", []))}
     try:
+        is_cloud_direct = normalize_engine(src.engine) == "SNOWFLAKE"
         conn_meta = connector_info(src.id)
-        if conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
+        if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR" and conn_meta["status"] == "ONLINE":
             connector_request(src.id, "test")
             snap = connector_request(src.id, "discover")
         else:
@@ -1383,7 +1388,7 @@ def discovery_live(project_id:str,source_id:str,db:Session=Depends(get_db),curre
                 adapter.test_connection()
                 snap = adapter.discover_catalog()
             except Exception as direct_err:
-                if conn_meta["mode"] == "CONNECTOR":
+                if not is_cloud_direct and conn_meta["mode"] == "CONNECTOR":
                     connector_request(src.id, "test")
                     snap = connector_request(src.id, "discover")
                 else:
@@ -1565,13 +1570,15 @@ def source_create(project_id:str,data:SourceIn,db:Session=Depends(get_db),_=Depe
             raise ValueError("Source port must be between 1 and 65535")
         if engine in {"POSTGRESQL", "ORACLE"} and not (data.schema_name or "").strip():
             raise ValueError(f"{engine.title()} sources require a schema")
+        schema_val = (data.schema_name or "").strip() or ("PUBLIC" if engine == "SNOWFLAKE" else None)
         options = {key: value for key, value in {
             "ssl_mode": data.ssl_mode, "charset": data.charset,
             "service_name": data.service_name, "sid": data.sid,
             "auth_mode": data.connection_mode or data.auth_mode, "driver": data.driver,
+            "warehouse": data.warehouse, "role": data.role, "account": data.account,
         }.items() if value not in (None, "")}
         s=add_source(db,project_id,data.profile_name.strip(),data.server_name.strip(),data.database_name.strip(),
-                     engine=engine,port=data.port or DEFAULT_PORTS[engine],schema_name=(data.schema_name or None),
+                     engine=engine,port=data.port or DEFAULT_PORTS[engine],schema_name=schema_val,
                      username=(data.username or None),password=data.password,options=options)
         return {"id":s.id,"project_id":s.project_id,"engine":s.engine}
     except ValueError as exc:
@@ -1598,7 +1605,7 @@ def source_update(project_id: str, source_id: str, data: SourceIn, db: Session =
         src.database_name = data.database_name.strip()
         src.engine = engine
         src.port = data.port or DEFAULT_PORTS[engine]
-        src.schema_name = (data.schema_name or None)
+        src.schema_name = (data.schema_name or "").strip() or ("PUBLIC" if engine == "SNOWFLAKE" else None)
         src.username = (data.username or None)
         
         if data.password and data.password.strip():
@@ -1609,6 +1616,7 @@ def source_update(project_id: str, source_id: str, data: SourceIn, db: Session =
             "ssl_mode": data.ssl_mode, "charset": data.charset,
             "service_name": data.service_name, "sid": data.sid,
             "auth_mode": data.connection_mode or data.auth_mode, "driver": data.driver,
+            "warehouse": data.warehouse, "role": data.role, "account": data.account,
         }.items() if value not in (None, "")}
         src.options_json = json.dumps(options, sort_keys=True)
         

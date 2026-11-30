@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, Lock, ChevronRight } from "lucide-react";
+import { Check, Lock, ShieldCheck, Sparkles } from "lucide-react";
 
 export interface WorkspacePhaseStepperProps {
   currentStage: number;
@@ -16,6 +16,12 @@ export interface WorkspacePhaseStepperProps {
   isDemoAccount?: boolean;
 }
 
+const PHASE_META: Record<number, { title: string; stages: number[]; defaultPage: string }> = {
+  1: { title: "Connect & Discover", stages: [1, 2, 3, 4], defaultPage: "Projects" },
+  2: { title: "Classify & Studio", stages: [5, 6, 7], defaultPage: "Inventory" },
+  3: { title: "Deploy & Lifecycle", stages: [8, 9], defaultPage: "Deployments" },
+};
+
 export const WorkspacePhaseStepper: React.FC<WorkspacePhaseStepperProps> = ({
   currentStage,
   setPage,
@@ -28,154 +34,125 @@ export const WorkspacePhaseStepper: React.FC<WorkspacePhaseStepperProps> = ({
   phase3Completed,
   phase3Locked,
   stageConfig,
-  isDemoAccount,
 }) => {
+  const activePhase = phase3Active ? 3 : phase2Active ? 2 : 1;
+  const meta = PHASE_META[activePhase] || PHASE_META[1];
+
+  const phases = [
+    {
+      num: 1,
+      label: phase1Completed ? "Phase 1 Complete" : "Phase 1 In Progress",
+      state: phase1Completed ? "complete" : phase1Active ? "active" : "pending",
+      locked: false,
+      onClick: () => setPage(phase1Completed ? "Discovery" : stageConfig[currentStage]?.page || "Projects"),
+    },
+    {
+      num: 2,
+      label: phase2Completed
+        ? "Phase 2 Complete"
+        : phase2Active
+        ? "Phase 2 In Progress"
+        : phase2Locked
+        ? "Phase 2 Locked"
+        : "Phase 2 Ready",
+      state: phase2Completed ? "complete" : phase2Active ? "active" : phase2Locked ? "locked" : "ready",
+      locked: phase2Locked,
+      onClick: () => {
+        if (phase2Locked) return;
+        setPage(phase2Completed ? "Migration Workflow" : "Inventory");
+      },
+    },
+    {
+      num: 3,
+      label: phase3Completed
+        ? "Phase 3 Complete"
+        : phase3Active
+        ? "Phase 3 In Progress"
+        : phase3Locked
+        ? "Phase 3 Locked"
+        : "Phase 3 Ready",
+      state: phase3Completed ? "complete" : phase3Active ? "active" : phase3Locked ? "locked" : "ready",
+      locked: phase3Locked,
+      onClick: () => {
+        if (phase3Locked) return;
+        setPage("Deployments");
+      },
+    },
+  ];
+
   return (
-    <div className="workspace-phase-stepper-wrap" role="navigation" aria-label="Migration Phases">
-      <div className="workspace-phase-stepper">
-        {/* Phase 1: Connect & Discover */}
-        <div
-          className={`workspace-phase-card ${phase1Active ? "active" : ""} ${phase1Completed ? "completed" : ""}`}
-          onClick={() => {
-            if (phase1Active) {
-              // Within Phase 1: stay on current stage, do not jump or reset
-              return;
-            }
-            if (phase1Completed) {
-              setPage("Discovery");
-            }
-          }}
-          title="Phase 1: Connect & Discover (Stages 1–4: Projects, Environment, Sources, Discovery)"
-        >
-          <div className="phase-card-left">
-            <div className={`workspace-phase-pip ${phase1Completed ? "completed" : phase1Active ? "active" : ""}`}>
-              {phase1Completed ? <Check size={14} strokeWidth={3} /> : phase1Active ? <span className="pip-dot" /> : "1"}
-            </div>
-            <div className="workspace-phase-meta">
-              <div className="phase-eyebrow">PHASE 1 · CONNECT &amp; DISCOVER</div>
-              <div className="phase-primary-title">
-                {phase1Completed
-                  ? "Connect & Discovery"
-                  : phase1Active
-                  ? `Stage ${currentStage}: ${stageConfig[currentStage]?.label || "Projects"}`
-                  : "Connect & Discover"}
-              </div>
-              <div className="phase-scope-desc">
-                {phase1Completed ? "✓ Stages 1–4 Completed" : "Stages 1–4 · Sources & Catalog"}
-              </div>
-            </div>
+    <div className="wps-shell" role="navigation" aria-label="Migration Phases">
+      {/* Top Row: Phase Indicator, Breadcrumb Pills & Governance Badges */}
+      <div className="wps-top-row">
+        <div className="wps-top-left">
+          <span className="wps-phase-pill">
+            <span className="wps-phase-dot" />
+            PHASE {activePhase} OF 3
+          </span>
+          <h2 className="wps-phase-title">{meta.title}</h2>
+          <div className="wps-phase-breadcrumbs">
+            {phases.map((p, idx) => (
+              <React.Fragment key={p.num}>
+                {idx > 0 && <span className="wps-bc-arrow">→</span>}
+                <button
+                  type="button"
+                  className={`wps-bc-pill ${p.state}`}
+                  disabled={p.locked}
+                  onClick={p.onClick}
+                  title={p.locked ? `${p.label} — complete prior phase first` : `Jump to Phase ${p.num}`}
+                >
+                  {p.locked && <Lock size={10} />}
+                  {p.label}
+                </button>
+              </React.Fragment>
+            ))}
           </div>
-          <ChevronRight size={14} className="phase-card-arrow" />
         </div>
 
-        {/* Connector Line 1 */}
-        <div className={`workspace-connector ${phase1Completed ? "completed" : ""}`}>
-          <div className="connector-bar" />
+        <div className="wps-top-right">
+          <span className="wps-gov-badge">
+            <ShieldCheck size={13} /> Policy Governed
+          </span>
+          <span className="wps-rel-badge">
+            <Sparkles size={13} /> Release 7 Prompt-Native
+          </span>
         </div>
+      </div>
 
-        {/* Phase 2: Classify & Studio */}
-        <div
-          className={`workspace-phase-card ${phase2Active ? "active" : ""} ${phase2Completed ? "completed" : ""} ${phase2Locked ? "locked" : ""}`}
-          onClick={() => {
-            if (phase2Locked) return;
-            if (phase2Active) {
-              setPage(stageConfig[currentStage]?.page || "Migration Workflow");
-            } else if (phase2Completed) {
-              setPage("Migration Workflow");
-            } else {
-              setPage("Inventory");
-            }
-          }}
-          title={
-            phase2Locked
-              ? "Phase 2 is locked. Please complete Stages 1–4 (Connect & Discover) sequentially."
-              : "Phase 2: Classify & Studio (Stages 5–7: Inventory, Layer Classification, Migration Studio)"
-          }
-        >
-          <div className="phase-card-left">
-            <div className={`workspace-phase-pip ${phase2Completed ? "completed" : phase2Active ? "active" : phase2Locked ? "locked" : ""}`}>
-              {phase2Completed ? (
-                <Check size={14} strokeWidth={3} />
-              ) : phase2Active ? (
-                <span className="pip-dot" />
-              ) : phase2Locked ? (
-                <Lock size={12} />
-              ) : (
-                "2"
+      {/* Bottom Row: Centered Horizontal Stage Stepper */}
+      <div className="wps-stages-row">
+        {meta.stages.map((stageNum, idx) => {
+          const cfg = stageConfig[stageNum];
+          const isCompleted = stageNum < currentStage;
+          const isActive = stageNum === currentStage;
+          const stateClass = isCompleted ? "completed" : isActive ? "active" : "pending";
+          const lineCompleted = idx > 0 && meta.stages[idx - 1] < currentStage;
+
+          return (
+            <React.Fragment key={stageNum}>
+              {idx > 0 && (
+                <div className={`wps-stage-connector ${lineCompleted ? "completed" : ""}`} />
               )}
-            </div>
-            <div className="workspace-phase-meta">
-              <div className="phase-eyebrow">PHASE 2 · CLASSIFY &amp; STUDIO</div>
-              <div className="phase-primary-title">
-                {phase2Completed
-                  ? "Classify & Studio"
-                  : phase2Active
-                  ? `Stage ${currentStage}: ${stageConfig[currentStage]?.label || "Studio"}`
-                  : phase2Locked
-                  ? "Classify & Studio (Locked)"
-                  : "Classify & Studio"}
-              </div>
-              <div className="phase-scope-desc">
-                {phase2Completed
-                  ? "✓ Stages 5–7 Completed"
-                  : phase2Locked
-                  ? "🔒 Requires Discovery Completion (Stage 4)"
-                  : "Stages 5–7 · Inventory, Classification & Studio"}
-              </div>
-            </div>
-          </div>
-          <ChevronRight size={14} className="phase-card-arrow" />
-        </div>
-
-        {/* Connector Line 2 */}
-        <div className={`workspace-connector ${phase2Completed ? "completed" : ""}`}>
-          <div className="connector-bar" />
-        </div>
-
-        {/* Phase 3: Deploy & Promotion Lifecycle */}
-        <div
-          className={`workspace-phase-card ${phase3Active ? "active" : ""} ${phase3Completed ? "completed" : ""} ${phase3Locked ? "locked" : ""}`}
-          onClick={() => {
-            if (!phase3Locked) {
-              setPage("Deployments");
-            }
-          }}
-          title={
-            phase3Locked
-              ? "Phase 3 is locked until Stage 7 artifacts are generated and approved"
-              : "Phase 3: Deploy & Promotion Lifecycle (Stages 8–9: Deployment, Lifecycle)"
-          }
-        >
-          <div className="phase-card-left">
-            <div className={`workspace-phase-pip ${phase3Completed ? "completed" : phase3Active ? "active" : phase3Locked ? "locked" : ""}`}>
-              {phase3Completed ? (
-                <Check size={14} strokeWidth={3} />
-              ) : phase3Active ? (
-                <span className="pip-dot" />
-              ) : phase3Locked ? (
-                <Lock size={12} />
-              ) : (
-                "3"
-              )}
-            </div>
-            <div className="workspace-phase-meta">
-              <div className="phase-eyebrow">PHASE 3 · DEPLOY &amp; LIFECYCLE</div>
-              <div className="phase-primary-title">
-                {phase3Completed
-                  ? "Production Live & Sync Active"
-                  : phase3Active
-                  ? `Stage ${currentStage}: ${stageConfig[currentStage]?.label || "Deployments"}`
-                  : phase3Locked
-                  ? "Deploy & Lifecycle (Locked)"
-                  : "Deploy & Lifecycle"}
-              </div>
-              <div className="phase-scope-desc">
-                {phase3Locked ? "🔒 Requires Studio Artifact Approval" : "Stages 8–9 · Deployments & Lifecycle"}
-              </div>
-            </div>
-          </div>
-          <ChevronRight size={14} className="phase-card-arrow" />
-        </div>
+              <button
+                type="button"
+                className={`wps-stage-card ${stateClass}`}
+                onClick={() => cfg?.page && setPage(cfg.page)}
+              >
+                <span className={`wps-stage-circle ${stateClass}`}>
+                  {isCompleted ? <Check size={14} strokeWidth={3} /> : stageNum}
+                </span>
+                <span className="wps-stage-text">
+                  <span className="wps-stage-title">
+                    Stage {stageNum}: {cfg?.label || `Stage ${stageNum}`}
+                  </span>
+                  <span className="wps-stage-sub">
+                    {isCompleted ? "✓ Completed" : isActive ? "• Active Execution" : "Pending"}
+                  </span>
+                </span>
+              </button>
+            </React.Fragment>
+          );
+        })}
       </div>
     </div>
   );

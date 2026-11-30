@@ -94,7 +94,7 @@ type Source = {
   profile_name: string;
   server_name: string;
   database_name: string;
-  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE";
+  engine: "SQLSERVER" | "POSTGRESQL" | "MYSQL" | "ORACLE" | "SNOWFLAKE";
   port?: number;
   schema_name?: string;
   username?: string;
@@ -106,6 +106,7 @@ const SOURCE_ENGINES = {
   POSTGRESQL: { label: "PostgreSQL", port: 5432, schema: "public", color: "#336791" },
   MYSQL: { label: "MySQL", port: 3306, schema: "", color: "#00758f" },
   ORACLE: { label: "Oracle", port: 1521, schema: "", color: "#c74634" },
+  SNOWFLAKE: { label: "Snowflake", port: 443, schema: "PUBLIC", color: "#29b5e8" },
 } as const;
 type Inv = {
   id: string;
@@ -1017,6 +1018,9 @@ function getInitialStage(): string {
 function buildMasterMedallionTemplate(inv?: any[], src?: any[], selectedIds?: string[]) {
   const source = src?.[0];
   const srcName = source?.database_name || source?.profile_name || "SourceDatabase";
+  const engineKey = (source?.engine || "").toUpperCase() as keyof typeof SOURCE_ENGINES;
+  const engineLabel = SOURCE_ENGINES[engineKey]?.label || (source?.engine ? source.engine : "");
+  const enginePrefix = engineLabel ? `${engineLabel} ` : "";
   const selected = (inv || []).filter((x) => !selectedIds || selectedIds.length === 0 || selectedIds.includes(x.id));
   const isSelective = Boolean(selectedIds && selectedIds.length > 0 && selectedIds.length < (inv?.length || 0));
   const selectedTableNames = selected.map((x) => x.name);
@@ -1029,7 +1033,7 @@ function buildMasterMedallionTemplate(inv?: any[], src?: any[], selectedIds?: st
     ? `Silver: Create cleaned and conformed views for selected tables (${selectedTableNames.join(", ")}) with canonical column naming, deduplication, and data quality validation; calculate transaction amounts; create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys.`
     : `Silver: Create cleaned and conformed views for all tables with canonical column naming, deduplication, and data quality validation; calculate transaction amounts; create an idempotent daily summary MERGE loader usp_MergeDailySummary keyed by primary keys.`;
 
-  return `Migrate the database ${srcName} to Databricks DEV. ${bronzeDesc} ${silverDesc} Gold: Construct a dimensional star schema with conformed dimension tables, line-item fact tables with dimensional foreign keys, and monthly executive KPI aggregation marts.`;
+  return `Migrate the ${enginePrefix}database ${srcName} to Databricks DEV. ${bronzeDesc} ${silverDesc} Gold: Construct a dimensional star schema with conformed dimension tables, line-item fact tables with dimensional foreign keys, and monthly executive KPI aggregation marts.`;
 }
 
 export default function App() {
@@ -1148,6 +1152,49 @@ function AppInner({
   setIsDiscoveryCompleteState,
 }: any) {
   const tour = useTour();
+  const promptBackdropRef = useRef<HTMLDivElement | null>(null);
+
+  function renderHighlightedPrompt(text: string, sourceDb?: string) {
+    if (!text) return null;
+    const escapedDb = sourceDb ? sourceDb.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+    const dbPart = escapedDb ? `${escapedDb}|` : "";
+    const tokenRegex = new RegExp(
+      `(${dbPart}SQL Server|PostgreSQL|MySQL|Oracle|Snowflake|Bronze:|Silver:|Gold:|SourceDatabase|DEV\\.|TEST\\.|UAT\\.|PROD\\.|100%|MERGE|usp_[A-Za-z0-9_]+)`,
+      "g"
+    );
+    const parts = text.split(tokenRegex);
+    return parts.map((part, idx) => {
+      if (!part) return null;
+      if (part === "Bronze:") {
+        return <span key={idx} className="studio-prompt-token-bronze">{part}</span>;
+      }
+      if (part === "Silver:") {
+        return <span key={idx} className="studio-prompt-token-silver">{part}</span>;
+      }
+      if (part === "Gold:") {
+        return <span key={idx} className="studio-prompt-token-gold">{part}</span>;
+      }
+      if (
+        part === "SourceDatabase" ||
+        (sourceDb && part === sourceDb) ||
+        part === "SQL Server" ||
+        part === "PostgreSQL" ||
+        part === "MySQL" ||
+        part === "Oracle" ||
+        part === "Snowflake" ||
+        part === "DEV." ||
+        part === "TEST." ||
+        part === "UAT." ||
+        part === "PROD." ||
+        part === "100%" ||
+        part === "MERGE" ||
+        part.startsWith("usp_")
+      ) {
+        return <span key={idx} className="studio-prompt-token-accent">{part}</span>;
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  }
 
   useEffect(() => {
     if (isEmbedMode) {
@@ -1203,6 +1250,8 @@ function AppInner({
     sid: "",
     driver: "ODBC Driver 18 for SQL Server",
     auth_mode: "WINDOWS",
+    warehouse: "",
+    role: "",
   });
   const [testedSource, setTestedSource] = useState<Source | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -1757,11 +1806,26 @@ function AppInner({
         setMappings(m as Mapping[]);
         setArtifacts(a as Artifact[]);
         setIssues(is as any[]);
-        if (!promptNativeText || promptNativeText.includes("LogisticsMiniDemo") || promptNativeText.includes("MigrationDemo") || promptNativeText.includes("database database")) {
-          const tpl = buildMasterMedallionTemplate(i as Inv[], s as Source[], inventorySelectedIds);
-          setPromptNativeText(tpl);
-          setMasterPrompt(tpl);
-          setPromptText(tpl);
+        const connectedDb = (s as Source[])?.[0]?.database_name || (s as Source[])?.[0]?.profile_name;
+        if (
+          !promptNativeText ||
+          !hasInteractedPromptState ||
+          promptNativeText.includes("SourceDatabase") ||
+          promptNativeText.includes("LogisticsMiniDemo") ||
+          promptNativeText.includes("MigrationDemo") ||
+          promptNativeText.includes("database database")
+        ) {
+          if (hasInteractedPromptState && promptNativeText.includes("SourceDatabase") && connectedDb) {
+            const updated = promptNativeText.replace(/\bSourceDatabase\b/g, connectedDb);
+            setPromptNativeText(updated);
+            setMasterPrompt(updated);
+            setPromptText(updated);
+          } else {
+            const tpl = buildMasterMedallionTemplate(i as Inv[], s as Source[], inventorySelectedIds);
+            setPromptNativeText(tpl);
+            setMasterPrompt(tpl);
+            setPromptText(tpl);
+          }
         }
         if (s && (s as Source[]).length > 0 && !promptSourceId) {
           setPromptSourceId((s as Source[])[0].id);
@@ -2301,6 +2365,8 @@ function AppInner({
       sid: "",
       driver: "ODBC Driver 18 for SQL Server",
       auth_mode: "WINDOWS",
+      warehouse: "",
+      role: "",
     });
     setNewSourceModalOpen(true);
   }
@@ -2326,6 +2392,8 @@ function AppInner({
       sid: opts.sid || "",
       driver: opts.driver || "ODBC Driver 18 for SQL Server",
       auth_mode: opts.auth_mode || (eng === "SQLSERVER" ? "WINDOWS" : "PASSWORD"),
+      warehouse: opts.warehouse || "",
+      role: opts.role || "",
     });
     setNewSourceModalOpen(true);
   }
@@ -2368,6 +2436,8 @@ function AppInner({
         connection_mode: newSourceForm.engine === "ORACLE" ? newSourceForm.oracle_mode : undefined,
         auth_mode: newSourceForm.engine === "SQLSERVER" ? newSourceForm.auth_mode : undefined,
         driver: newSourceForm.engine === "SQLSERVER" ? newSourceForm.driver : undefined,
+        warehouse: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.warehouse.trim() || undefined : undefined,
+        role: newSourceForm.engine === "SNOWFLAKE" ? newSourceForm.role.trim() || undefined : undefined,
       };
 
       if (editingSource) {
@@ -2403,6 +2473,8 @@ function AppInner({
         sid: "",
         driver: "ODBC Driver 18 for SQL Server",
         auth_mode: "WINDOWS",
+        warehouse: "",
+        role: "",
       });
       await refresh();
     });
@@ -4691,38 +4763,63 @@ function AppInner({
 
                 {/* Prompt Box */}
                 <div>
-                  <textarea
-                    data-tour="studio-prompt-input"
-                    className={`wf-prompt-box ${(!promptSpec || promptSpec.status === "DRAFT") && !hasInteractedPromptState ? "studio-prompt-box-highlight" : ""}`}
-                    value={promptNativeText || masterPrompt}
-                    onFocus={() => {
-                      if (!hasInteractedPromptState) {
-                        setHasInteractedPromptState(true);
-                        tour.notify("studio:prompt-entered");
-                      }
-                    }}
-                    onClick={() => {
-                      if (!hasInteractedPromptState) {
-                        setHasInteractedPromptState(true);
-                        tour.notify("studio:prompt-entered");
-                      }
-                    }}
-                    onChange={(e) => {
-                      setPromptNativeText(e.target.value);
-                      setPromptAnalysis(null);
-                      setMasterPrompt(e.target.value);
-                      setPromptText(e.target.value);
-                      if (!hasInteractedPromptState) {
-                        setHasInteractedPromptState(true);
-                        tour.notify("studio:prompt-entered");
-                      }
-                    }}
-                    rows={4}
-                    disabled={busy || masterRunning || promptRunning}
-                    placeholder="Describe the exact Bronze, Silver, and Gold artifacts required for your migration."
-                  />
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, fontSize: 11, color: "#64748b" }}>
-                    <span>💡 <strong>Optimal Format:</strong> 4 concise sections: <code>Migrate database</code> ➔ <code>Bronze: ingest ...</code> ➔ <code>Silver: cleaned views, calculations & usp_Merge...</code> ➔ <code>Gold: dim_*, fact_* & marts</code>.</span>
+                  <div
+                    className={`studio-rich-prompt-shell ${(!promptSpec || promptSpec.status === "DRAFT") && !hasInteractedPromptState ? "studio-prompt-box-highlight" : ""}`}
+                  >
+                    <div className="studio-rich-prompt-inner">
+                      <div
+                        ref={promptBackdropRef}
+                        className="studio-rich-prompt-backdrop"
+                        aria-hidden="true"
+                      >
+                        {renderHighlightedPrompt(
+                          promptNativeText || masterPrompt,
+                          sources?.[0]?.database_name || sources?.[0]?.profile_name
+                        )}
+                        {"\n"}
+                      </div>
+                      <textarea
+                        data-tour="studio-prompt-input"
+                        className="studio-rich-prompt-textarea"
+                        value={promptNativeText || masterPrompt}
+                        onScroll={(e) => {
+                          if (promptBackdropRef.current) {
+                            promptBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                          }
+                        }}
+                        onFocus={() => {
+                          if (!hasInteractedPromptState) {
+                            setHasInteractedPromptState(true);
+                            tour.notify("studio:prompt-entered");
+                          }
+                        }}
+                        onClick={() => {
+                          if (!hasInteractedPromptState) {
+                            setHasInteractedPromptState(true);
+                            tour.notify("studio:prompt-entered");
+                          }
+                        }}
+                        onChange={(e) => {
+                          setPromptNativeText(e.target.value);
+                          setPromptAnalysis(null);
+                          setMasterPrompt(e.target.value);
+                          setPromptText(e.target.value);
+                          if (!hasInteractedPromptState) {
+                            setHasInteractedPromptState(true);
+                            tour.notify("studio:prompt-entered");
+                          }
+                        }}
+                        rows={4}
+                        disabled={busy || masterRunning || promptRunning}
+                        placeholder="Describe the exact Bronze, Silver, and Gold artifacts required for your migration."
+                      />
+                    </div>
+                  </div>
+                  <div className="studio-optimal-format-bar">
+                    <span style={{ fontSize: 14 }}>💡</span>
+                    <span>
+                      <strong style={{ color: "#1d4ed8" }}>Optimal Format:</strong> 4 concise sections: Migrate database ➔ Bronze: ingest ... ➔ Silver: cleaned views, calculations &amp; usp_Merge... ➔ Gold: dim_*, fact_* &amp; marts.
+                    </span>
                   </div>
                 </div>
 
@@ -6433,7 +6530,13 @@ function AppInner({
                               <span className="project-id-mono">{s.profile_name}</span>
                             </td>
                             <td>
-                              <SourceConnectorControl projectId={pid} source={s} onlyStatus />
+                              {s.engine === "SNOWFLAKE" ? (
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, fontSize: 11, fontWeight: 600, background: "rgba(41, 181, 232, 0.12)", color: "#0284c7", border: "1px solid rgba(41, 181, 232, 0.3)" }}>
+                                  <Cloud size={12} /> Direct Cloud
+                                </span>
+                              ) : (
+                                <SourceConnectorControl projectId={pid} source={s} onlyStatus />
+                              )}
                             </td>
                             <td>
                               <div className="source-actions-cluster">
@@ -6457,12 +6560,14 @@ function AppInner({
                                   <PlugZap size={14} />
                                   Test Connection
                                 </button>
-                                <div
-                                  data-tour="connector-agent-wrapper"
-                                  style={{ display: "inline-flex" }}
-                                >
-                                  <SourceConnectorControl projectId={pid} source={s} onlyButton />
-                                </div>
+                                {s.engine !== "SNOWFLAKE" && (
+                                  <div
+                                    data-tour="connector-agent-wrapper"
+                                    style={{ display: "inline-flex" }}
+                                  >
+                                    <SourceConnectorControl projectId={pid} source={s} onlyButton />
+                                  </div>
+                                )}
                                 <button
                                   type="button"
                                   className="btn-secondary"
@@ -6809,7 +6914,7 @@ function AppInner({
                                     auth_mode: engine === "SQLSERVER" ? "WINDOWS" : "PASSWORD",
                                   })}>
                                   <div className="source-engine-icon-wrap">
-                                    <Database size={18} />
+                                    {engine === "SNOWFLAKE" ? <Cloud size={18} /> : <Database size={18} />}
                                   </div>
                                   <b>{item.label}</b>
                                   <span>Port {item.port}</span>
@@ -6817,6 +6922,47 @@ function AppInner({
                               );
                             })}
                           </div>
+                          {newSourceForm.engine === "SNOWFLAKE" && (
+                            <div
+                              role="status"
+                              style={{
+                                marginTop: 12,
+                                padding: "12px 14px",
+                                borderRadius: 10,
+                                background: "linear-gradient(135deg, rgba(41, 181, 232, 0.14), rgba(37, 99, 235, 0.10))",
+                                border: "1px solid rgba(41, 181, 232, 0.55)",
+                                boxShadow: "0 0 18px rgba(41, 181, 232, 0.25)",
+                                display: "flex",
+                                alignItems: "flex-start",
+                                gap: 10,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: 30,
+                                  height: 30,
+                                  borderRadius: 8,
+                                  background: "#0284c7",
+                                  color: "#ffffff",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  flexShrink: 0,
+                                  boxShadow: "0 0 10px rgba(2, 132, 199, 0.45)",
+                                }}
+                              >
+                                <Cloud size={16} />
+                              </div>
+                              <div style={{ fontSize: 12, lineHeight: 1.45, color: "#0c4a6e" }}>
+                                <div style={{ fontWeight: 700, fontSize: 12.5, color: "#0369a1", marginBottom: 2 }}>
+                                  Direct Cloud Connection — No Local Connector Needed
+                                </div>
+                                <div>
+                                  Snowflake connects directly over encrypted HTTPS (Port 443). You do <b>not</b> need to download, configure, or run the Local Connector Agent.
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
                         <div className="project-form-group">
                           <label>Profile Name *</label>
@@ -6830,10 +6976,10 @@ function AppInner({
                         </div>
 
                         <div className="project-form-group">
-                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : "Host / IP"} *</label>
+                          <label>{newSourceForm.engine === "SQLSERVER" ? "Server / Instance Host" : newSourceForm.engine === "SNOWFLAKE" ? "Snowflake Account / Host" : "Host / IP"} *</label>
                           <input
                             type="text"
-                            placeholder="e.g. localhost or 10.0.0.4\\INSTANCE"
+                            placeholder={newSourceForm.engine === "SNOWFLAKE" ? "e.g. xy12345.us-east-1.snowflakecomputing.com" : "e.g. localhost or 10.0.0.4\\INSTANCE"}
                             value={newSourceForm.server_name}
                             onChange={(e) => setNewSourceForm({ ...newSourceForm, server_name: e.target.value })}
                             required
@@ -6846,10 +6992,10 @@ function AppInner({
                             <input type="number" min="1" max="65535" value={newSourceForm.port}
                               onChange={(e) => setNewSourceForm({ ...newSourceForm, port: Number(e.target.value) })} required />
                           </div>
-                          {(newSourceForm.engine === "POSTGRESQL" || newSourceForm.engine === "ORACLE") && (
+                          {(newSourceForm.engine === "POSTGRESQL" || newSourceForm.engine === "ORACLE" || newSourceForm.engine === "SNOWFLAKE") && (
                             <div className="project-form-group">
                               <label>{newSourceForm.engine === "ORACLE" ? "Schema / Owner" : "Target Schema"} *</label>
-                              <input value={newSourceForm.schema_name} placeholder={newSourceForm.engine === "POSTGRESQL" ? "public" : "HR"}
+                              <input value={newSourceForm.schema_name} placeholder={newSourceForm.engine === "POSTGRESQL" ? "public" : newSourceForm.engine === "SNOWFLAKE" ? "PUBLIC" : "HR"}
                                 onChange={(e) => setNewSourceForm({ ...newSourceForm, schema_name: e.target.value })} required />
                             </div>
                           )}
@@ -6923,6 +7069,18 @@ function AppInner({
                             <select value={newSourceForm.oracle_mode} onChange={(e) => setNewSourceForm({ ...newSourceForm, oracle_mode: e.target.value })}>
                               <option value="NORMAL">Normal</option><option value="SYSDBA">SYSDBA</option>
                             </select>
+                          </div>
+                        )}
+                        {newSourceForm.engine === "SNOWFLAKE" && (
+                          <div className="source-form-row">
+                            <div className="project-form-group"><label>Warehouse *</label>
+                              <input value={newSourceForm.warehouse} placeholder="e.g. COMPUTE_WH"
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, warehouse: e.target.value })} required />
+                            </div>
+                            <div className="project-form-group"><label>Role (optional)</label>
+                              <input value={newSourceForm.role} placeholder="e.g. SYSADMIN"
+                                onChange={(e) => setNewSourceForm({ ...newSourceForm, role: e.target.value })} />
+                            </div>
                           </div>
                         )}
 

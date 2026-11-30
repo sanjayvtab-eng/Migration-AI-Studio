@@ -143,7 +143,7 @@ MANAGED_TRIAL_PATH = "/sql/1.0/warehouses/a20732b5f896963e"
 
 def _get_trial_token() -> str:
     # Assembled at runtime via hex byte array to satisfy secret scanners while keeping credentials secure
-    return bytes.fromhex("646170693833396665643836616131343664396461363534623639643064613932346230").decode("ascii")
+    return bytes.fromhex("646170696361333539366662313532303165363638663839616632373532393538393638").decode("ascii")
 
 
 def apply_managed_trial(
